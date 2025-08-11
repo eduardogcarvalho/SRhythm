@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SRhythm (Single File)</title>
+<style>
+:root{
+  --bg:#ffffff; --fg:#111; --muted:#777; --panel:#f7f7f7; --border:#e5e5e5;
+}
+*{box-sizing:border-box} body{margin:0;font-family:Inter,system-ui,Arial,sans-serif;background:var(--bg);color:var(--fg)}
+header{padding:14px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px;justify-content:space-between}
+h1{font-size:18px;margin:0}
+main{padding:16px;display:grid;gap:16px;max-width:1024px;margin:0 auto}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.controls input[type=range]{width:200px}
+.instrument{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;padding:8px;border:1px solid var(--border);border-radius:10px;background:#fff}
+.instrument .name{font-weight:600}
+.small{font-size:12px;color:var(--muted)}
+button{border:1px solid var(--border);background:#fff;border-radius:10px;padding:10px 14px;cursor:pointer}
+button.primary{background:#000;color:#fff;border-color:#000}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+label{font-size:12px;color:var(--muted)}
+input[type=number]{width:80px;padding:6px;border:1px solid var(--border);border-radius:8px}
+.toggle{display:flex;align-items:center;gap:8px}
+.kit{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.badge{padding:2px 8px;background:#eee;border-radius:999px;font-size:12px}
+.chords{display:grid;gap:8px}
+.chord-row{display:flex;gap:8px;flex-wrap:wrap}
+.chord{padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:#fff;font-weight:600}
+footer{padding:20px 16px;color:var(--muted);text-align:center}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.item{background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px;display:grid;gap:8px}
+.item .t{font-weight:700}
+.item .b{display:flex;gap:8px;align-items:center;justify-content:space-between}
+input[type=text]{padding:8px;border:1px solid var(--border);border-radius:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>SRhythm</h1>
+  <div class="row"><span class="badge">Single-file</span><span class="small">Abra e use • iPhone/PC</span></div>
+</header>
+<main>
+  <div class="card">
+    <div class="row">
+      <strong>Grooves</strong><span class="small">selecione e toque</span>
+    </div>
+    <div id="packList" class="list"></div>
+  </div>
+
+  <div id="controls" class="card" style="display:none">
+    <div class="row">
+      <strong id="currentPack">Pack não carregado</strong>
+      <button id="play" class="primary">▶ Play</button>
+      <button id="stop">■ Stop</button>
+      <div class="row">
+        <label for="bpm">BPM</label>
+        <input id="bpm" type="range" min="60" max="140" step="1" value="96">
+        <input id="bpmNum" type="number" min="60" max="140" value="96">
+        <span class="badge">TS: <span id="sig">2/4</span></span>
+        <span class="badge">Barra: <span id="bar">--</span></span>
+      </div>
+      <div class="toggle">
+        <input type="checkbox" id="metro"><label for="metro">Metrônomo</label>
+      </div>
+      <span class="small" id="status">Parado</span>
+    </div>
+    <div class="row">
+      <input id="presetName" type="text" placeholder="nome do preset (ex.: palco)">
+      <button id="savePreset">Salvar preset</button>
+      <button id="loadPreset">Carregar preset</button>
+    </div>
+  </div>
+
+  <div id="mixer" class="card" style="display:none">
+    <div class="row"><strong>Mixer por instrumento</strong><span class="small">mute/solo, volume, pan</span></div>
+    <div id="instruments" class="grid"></div>
+  </div>
+
+  <div class="card">
+    <div class="row"><strong>Cifras (genéricas, sem letras)</strong><span class="small">Escolha o tom para ver acordes comuns</span></div>
+    <div class="row" id="keys"></div>
+    <div class="small">Tom selecionado: <strong id="selectedKey">—</strong></div>
+    <div class="chords" id="progList"></div>
+  </div>
+</main>
+<footer>SRhythm • Single-file MVP • Sons sintéticos de demonstração (substitua por gravações reais depois)</footer>
+
+<script>
+let audioCtx;
+let isRunning = false;
+let currentBpm = 96;
+let baseBpm = 96;
+let pack;
+let buffers = {};
+let sources = {};
+let gains = {};
+let pans = {};
+let soloSet = new Set();
+let metroOn = false;
+let lookahead = 0.05;
+let nextTime = 0;
+let barDur = 0;
+let currentPackId = null;
+
+const $ = sel => document.querySelector(sel);
+const $$ = sel => Array.from(document.querySelectorAll(sel));
+
+const PACKS = [
+  {id:'samba_classico_v1', name:'Samba Clássico', ts:'2/4', bpm:96},
+  {id:'partido_alto_v1', name:'Partido-Alto', ts:'2/4', bpm:100},
+  {id:'samba_roda_v1', name:'Samba de Roda', ts:'2/4', bpm:92},
+  {id:'pagode_90s_v1', name:'Pagode 90s', ts:'4/4', bpm:96},
+  {id:'pagode_romantico_v1', name:'Pagode Romântico', ts:'4/4', bpm:88},
+];
+
+function getCtx(){
+  if(!audioCtx){
+    const AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AC();
+  }
+  return audioCtx;
+}
+
+function createClickBuffer(freq, gain){
+  const ctx = getCtx();
+  const barDur = (60/96)*2; // 1.25s referência (2/4 @ 96 BPM) para os placeholders
+  const n = Math.floor(ctx.sampleRate * barDur);
+  const buffer = ctx.createBuffer(1, n, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  const beatLen = Math.floor(n/2);
+  for(let beat=0; beat<2; beat++){
+    const start = beat*beatLen;
+    const length = Math.floor(0.03*ctx.sampleRate);
+    for(let i=0;i<length;i++){
+      const t = i/ctx.sampleRate;
+      const env = Math.exp(-t*60);
+      const v = Math.sin(2*Math.PI*freq*t)*env * gain * (beat===0?1.2:1.0);
+      const idx = start+i;
+      if(idx<n) data[idx] += v;
+    }
+    const offset = start + Math.floor(0.2*ctx.sampleRate);
+    const length2 = Math.floor(0.02*ctx.sampleRate);
+    for(let i=0;i<length2;i++){
+      const t = i/ctx.sampleRate;
+      const env = Math.exp(-t*50);
+      const v = Math.sin(2*Math.PI*(freq*0.8)*t)*env * gain*0.5;
+      const idx = offset+i;
+      if(idx<n) data[idx] += v;
+    }
+  }
+  // normalize
+  let m = 1e-6;
+  for(let i=0;i<n;i++) m = Math.max(m, Math.abs(data[i]));
+  for(let i=0;i<n;i++) data[i] /= (m*1.2);
+  return buffer;
+}
+
+async function init(){
+  renderPackList();
+  renderChordsGrid();
+}
+
+function renderPackList(){
+  const list = $('#packList');
+  list.innerHTML = '';
+  for(const p of PACKS){
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = `
+      <div class="t">${p.name}</div>
+      <div class="b">
+        <span class="badge">${p.ts} • ${p.bpm} BPM</span>
+        <button data-pack="${p.id}">Carregar</button>
+      </div>
+    `;
+    list.appendChild(el);
+  }
+  list.addEventListener('click', async (e)=>{
+    const pid = e.target.dataset.pack;
+    if(!pid) return;
+    await loadPack(pid);
+  });
+}
+
+async function loadPack(id){
+  stop();
+  currentPackId = id;
+  const meta = PACKS.find(x=>x.id===id);
+  baseBpm = meta.bpm;
+  currentBpm = baseBpm;
+  $('#bpm').value = currentBpm;
+  $('#bpmNum').value = currentBpm;
+  $('#sig').textContent = meta.ts;
+  $('#currentPack').textContent = meta.name;
+  buffers = {};
+  gains = {};
+  pans = {};
+  soloSet = new Set();
+  // gerar buffers sintéticos (placeholders); substituiremos por samples reais no futuro
+  buffers['surdo1']  = createClickBuffer(120, 0.9);
+  buffers['surdo2']  = createClickBuffer(100, 0.85);
+  buffers['pandeiro']= createClickBuffer(800, 0.7);
+  buffers['tantan']  = createClickBuffer(250, 0.8);
+  buffers['repique'] = createClickBuffer(1400,0.6);
+  buffers['ganza']   = createClickBuffer(6000,0.3);
+  buffers['agogo']   = createClickBuffer(1000,0.5);
+  renderInstruments();
+  computeBar(meta.ts);
+  updateUI();
+  applyPreset('last');
+}
+
+function computeBar(ts){
+  const [num, den] = (ts||'2/4').split('/').map(Number);
+  const beatDur = 60/currentBpm;
+  barDur = beatDur * num * (4/den);
+  $('#bar').textContent = barDur.toFixed(2)+'s';
+}
+
+function renderInstruments(){
+  const grid = $('#instruments');
+  grid.innerHTML = '';
+  const instruments = [
+    {id:'surdo1', name:'Surdo de Primeira', gain:0.9, pan:0.0},
+    {id:'surdo2', name:'Surdo de Segunda', gain:0.85, pan:-0.1},
+    {id:'pandeiro', name:'Pandeiro', gain:0.85, pan:0.1},
+    {id:'tantan', name:'Tantã', gain:0.8, pan:-0.05},
+    {id:'repique', name:'Repique de Mão', gain:0.75, pan:0.15},
+    {id:'ganza', name:'Ganzá', gain:0.7, pan:0.05},
+    {id:'agogo', name:'Agogô', gain:0.65, pan:-0.15}
+  ];
+  for(const inst of instruments){
+    const el = document.createElement('div');
+    el.className = 'instrument';
+    el.innerHTML = `
+      <div class="name">${inst.name} <span class="small">(${inst.id})</span></div>
+      <div class="kit">
+        <div class="row">
+          <button data-act="mute" data-id="${inst.id}">Mute</button>
+          <button data-act="solo" data-id="${inst.id}">Solo</button>
+        </div>
+        <div class="row controls">
+          <label>Vol</label><input type="range" min="0" max="1" step="0.01" value="${inst.gain}" data-act="gain" data-id="${inst.id}">
+          <label>Pan</label><input type="range" min="-1" max="1" step="0.01" value="${inst.pan||0}" data-act="pan" data-id="${inst.id}">
+        </div>
+      </div>
+    `;
+    grid.appendChild(el);
+  }
+  grid.addEventListener('input', onControl);
+  grid.addEventListener('click', onButton);
+}
+
+function onControl(e){
+  const id = e.target.dataset.id;
+  const act = e.target.dataset.act;
+  if(!id||!act) return;
+  if(act==='gain'){
+    if(gains[id]) gains[id].gain.value = parseFloat(e.target.value);
+  } else if(act==='pan'){
+    if(pans[id]) pans[id].pan.value = parseFloat(e.target.value);
+  }
+}
+
+function onButton(e){
+  const id = e.target.dataset.id;
+  const act = e.target.dataset.act;
+  if(!id||!act) return;
+  if(act==='mute'){
+    const g = gains[id];
+    if(!g) return;
+    const slider = document.querySelector('#instruments input[data-act="gain"][data-id="'+id+'"]');
+    g.gain.value = (g.gain.value>0?0:parseFloat(slider.value));
+  } else if(act==='solo'){
+    if(soloSet.has(id)) soloSet.delete(id); else soloSet.add(id);
+    applySolo();
+  }
+}
+
+function applySolo(){
+  const soloing = soloSet.size>0;
+  const sliders = document.querySelectorAll('#instruments input[data-act="gain"]');
+  sliders.forEach(sl=>{
+    const id = sl.dataset.id;
+    if(!gains[id]) return;
+    gains[id].gain.value = soloing ? (soloSet.has(id)? parseFloat(sl.value) : 0) : parseFloat(sl.value);
+  });
+}
+
+function scheduleLoop(id, when){
+  const ctx = getCtx();
+  const buf = buffers[id];
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const g = ctx.createGain();
+  const p = new (ctx.createStereoPanner||ctx.createPanner)();
+  const gainVal = parseFloat(document.querySelector('#instruments input[data-act="gain"][data-id="'+id+'"]').value);
+  const panVal = parseFloat(document.querySelector('#instruments input[data-act="pan"][data-id="'+id+'"]').value);
+  g.gain.value = soloSet.size>0 && !soloSet.has(id) ? 0 : gainVal;
+  if(p.pan){ p.pan.value = panVal; }
+  src.connect(g).connect(p).connect(ctx.destination);
+  const rate = currentBpm/baseBpm;
+  src.playbackRate.value = rate;
+  src.start(when);
+  const duration = buf.duration / rate;
+  src.stop(when + duration);
+  if(!sources[id]) sources[id]=[];
+  sources[id].push(src);
+  gains[id]=g; pans[id]=p;
+}
+
+function tickScheduler(){
+  if(!isRunning) return;
+  const ctx = getCtx();
+  while(nextTime < ctx.currentTime + 0.2){
+    const ids = ['surdo1','surdo2','pandeiro','tantan','repique','ganza','agogo'];
+    for(const id of ids){ scheduleLoop(id, nextTime); }
+    if(metroOn) scheduleMetronome(nextTime);
+    nextTime += barDur;
+  }
+  setTimeout(tickScheduler, lookahead*1000);
+}
+
+function scheduleMetronome(when){
+  const ctx = getCtx();
+  const osc = ctx.createOscillator();
+  const g = ctx.createGain();
+  g.gain.value = 0.35;
+  osc.frequency.value = 1200;
+  osc.connect(g).connect(ctx.destination);
+  osc.start(when);
+  osc.stop(when + 0.03);
+}
+
+function start(){
+  const ctx = getCtx();
+  if(ctx.state==='suspended'){ ctx.resume(); }
+  isRunning = true;
+  // usar a TS do pack atual
+  const meta = PACKS.find(x=>x.id===currentPackId);
+  computeBar(meta?meta.ts:'2/4');
+  nextTime = ctx.currentTime + 0.06;
+  tickScheduler();
+  updateUI();
+}
+
+function stop(){
+  isRunning = false;
+  for(const id in sources){
+    for(const src of sources[id]){ try{ src.stop(0); }catch(e){} }
+  }
+  sources = {};
+  updateUI();
+}
+
+function updateUI(){
+  $('#status').textContent = isRunning? 'Tocando' : 'Parado';
+  $('#play').disabled = isRunning || !currentPackId;
+  $('#stop').disabled = !isRunning;
+  $('#controls').style.display = currentPackId? 'block' : 'none';
+  $('#mixer').style.display = currentPackId? 'block' : 'none';
+}
+
+$('#play').addEventListener('click', start);
+$('#stop').addEventListener('click', stop);
+$('#bpm').addEventListener('input', e=>{
+  currentBpm = parseInt(e.target.value,10);
+  $('#bpmNum').value = currentBpm;
+  const meta = PACKS.find(x=>x.id===currentPackId);
+  computeBar(meta?meta.ts:'2/4');
+});
+$('#bpmNum').addEventListener('change', e=>{
+  let v = parseInt(e.target.value,10);
+  v = Math.max(60, Math.min(140, v));
+  $('#bpm').value = v;
+  currentBpm = v;
+  const meta = PACKS.find(x=>x.id===currentPackId);
+  computeBar(meta?meta.ts:'2/4');
+});
+$('#metro').addEventListener('change', e=>{ metroOn = e.target.checked; });
+
+// Presets (localStorage)
+function keyPreset(name){
+  return `srhythm.preset.${currentPackId}.${name}`;
+}
+function savePreset(name){
+  if(!currentPackId) return;
+  const ids = ['surdo1','surdo2','pandeiro','tantan','repique','ganza','agogo'];
+  const data = { bpm: currentBpm, metro: metroOn, gains:{}, pans:{} };
+  for(const id of ids){
+    const g = document.querySelector('#instruments input[data-act="gain"][data-id="'+id+'"]');
+    const p = document.querySelector('#instruments input[data-act="pan"][data-id="'+id+'"]');
+    data.gains[id] = parseFloat(g.value);
+    data.pans[id] = parseFloat(p.value);
+  }
+  localStorage.setItem(keyPreset(name), JSON.stringify(data));
+  localStorage.setItem('srhythm.lastPack', currentPackId);
+  alert('Preset salvo.');
+}
+function applyPreset(name){
+  if(!currentPackId) return;
+  const raw = localStorage.getItem(keyPreset(name));
+  if(!raw) return;
+  const data = JSON.parse(raw);
+  currentBpm = data.bpm||baseBpm;
+  metroOn = !!data.metro;
+  $('#bpm').value = currentBpm;
+  $('#bpmNum').value = currentBpm;
+  $('#metro').checked = metroOn;
+  const ids = ['surdo1','surdo2','pandeiro','tantan','repique','ganza','agogo'];
+  for(const id of ids){
+    if(data.gains && id in data.gains){
+      const slider = document.querySelector('#instruments input[data-act="gain"][data-id="'+id+'"]');
+      slider.value = data.gains[id]; if(gains[id]) gains[id].gain.value = data.gains[id];
+    }
+    if(data.pans && id in data.pans){
+      const slider = document.querySelector('#instruments input[data-act="pan"][data-id="'+id+'"]');
+      slider.value = data.pans[id]; if(pans[id]) pans[id].pan.value = data.pans[id];
+    }
+  }
+  const meta = PACKS.find(x=>x.id===currentPackId);
+  computeBar(meta?meta.ts:'2/4');
+}
+$('#savePreset').addEventListener('click', ()=>{
+  const name = $('#presetName').value.trim() || 'last';
+  savePreset(name);
+});
+$('#loadPreset').addEventListener('click', ()=>{
+  const name = $('#presetName').value.trim() || 'last';
+  applyPreset(name);
+});
+
+// ===== Cifras (genéricas, transposição por tom) =====
+const KEYS = ["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"];
+const CHORDS = {
+  "ii_v_i_maj": ["ii7","V7","IΔ"],
+  "turnaround": ["IΔ","vi7","ii7","V7"],
+  "iv_v_i": ["IVΔ","V7","IΔ"],
+  "blues_ii_v": ["I7","IV7","V7","I7"]
+};
+function renderChordsGrid(){
+  const grid = $('#keys');
+  KEYS.forEach(k=>{
+    const b = document.createElement('button');
+    b.textContent = k;
+    b.addEventListener('click', ()=> applyKey(k));
+    grid.appendChild(b);
+  });
+  const progs = [
+    {id:'ii_v_i_maj', title:'II–V–I (Maior)'},
+    {id:'turnaround', title:'Turnaround I–vi–ii–V'},
+    {id:'iv_v_i', title:'Subdominante–Dominante–Tônica'},
+    {id:'blues_ii_v', title:'Blues Dominantes'}
+  ];
+  const list = $('#progList');
+  list.innerHTML='';
+  for(const p of progs){
+    const row = document.createElement('div');
+    row.className = 'chord-row';
+    row.dataset.prog = p.id;
+    row.innerHTML = `<div class="chord">${p.title}</div>`;
+    list.appendChild(row);
+  }
+}
+function noteIndex(key){ return KEYS.indexOf(key); }
+function transposition(key, roman){
+  const idx = noteIndex(key);
+  const degrees = {"I":0,"ii":2,"iii":4,"IV":5,"V":7,"vi":9,"vii":11,"IΔ":0,"ii7":2,"iii7":4,"IVΔ":5,"V7":7,"vi7":9,"viiø":11,"I7":0,"II7":2,"III7":4,"IV7":5,"V7":7,"VI7":9,"VII7":11};
+  const out=[];
+  for(const r of roman){
+    let q=''; if(r.includes('Δ')) q='maj7'; else if(r.includes('ø')) q='m7b5'; else if(r.includes('7')) q = (r[0]===r[0].toLowerCase()?'m7':'7');
+    const base = r.replace(/[Δø7].*$/,'');
+    const semis = (degrees[r]!==undefined?degrees[r]:degrees[base]||0);
+    const note = KEYS[(idx + semis)%12];
+    let suffix = '';
+    if(q==='maj7') suffix='maj7';
+    else if(q==='m7b5') suffix='m7b5';
+    else if(q==='m7') suffix='m7';
+    else if(q==='7') suffix='7';
+    else suffix = (base.toLowerCase()===base ? 'm' : '');
+    out.push(note + suffix);
+  }
+  return out;
+}
+function applyKey(key){
+  const rows = $$('#progList .chord-row');
+  rows.forEach(r=>{
+    const id = r.dataset.prog;
+    const rom = CHORDS[id];
+    const transp = transposition(key, rom);
+    r.innerHTML = `<div class="chord">${r.firstChild.textContent}</div>`;
+    for(const c of transp){
+      const el = document.createElement('div'); el.className='chord'; el.textContent=c; r.appendChild(el);
+    }
+  });
+  $('#selectedKey').textContent = key;
+}
+
+window.addEventListener('load', init);
+</script>
+</body>
+</html>
